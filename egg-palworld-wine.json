@@ -1,0 +1,304 @@
+{
+    "_comment": "Palworld dedicated server (Windows build) running under Wine, for UE4SS server-side mods. MIT licensed.",
+    "meta": {
+        "version": "PLCN_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-07-25T00:00:00Z",
+    "name": "Palworld (Wine, mods)",
+    "author": "56718711+lxwiq@users.noreply.github.com",
+    "uuid": "palworld-wine",
+    "description": "Palworld dedicated server running the WINDOWS binary under Wine rather than Proton. Server-side mods only work on the Windows edition of the dedicated server, and UE4SS is injected through a dwmapi.dll proxy which requires WINEDLLOVERRIDES=\"dwmapi=n,b\" - something plain Wine honours and Proton does not. Ships optional UE4SS and PalSchema toggles, uses the Palworld REST API for graceful shutdown (RCON is deprecated since 1.0), and detects startup by probing that same REST API because the engine writes nothing to stdout under headless Wine.",
+    "features": [],
+    "docker_images": {
+        "Wine Staging (recommended)": "ghcr.io/parkervcp/yolks:wine_staging",
+        "Wine latest": "ghcr.io/parkervcp/yolks:wine_latest",
+        "Wine 10 (pinned, Debian 12)": "ghcr.io/parkervcp/yolks:wine_10",
+        "Wine 11": "ghcr.io/parkervcp/yolks:wine_11"
+    },
+    "file_denylist": [],
+    "startup": "W=/home/container/Pal/Binaries/Win64; if [ \"${ENABLE_UE4SS:-0}\" = \"1\" ]; then if [ -f \"$W/dwmapi.dll.off\" ]; then mv \"$W/dwmapi.dll.off\" \"$W/dwmapi.dll\"; fi; export WINEDLLOVERRIDES=\"dwmapi=n,b;mscoree,mshtml=\"; else if [ -f \"$W/dwmapi.dll\" ]; then mv \"$W/dwmapi.dll\" \"$W/dwmapi.dll.off\"; fi; export WINEDLLOVERRIDES=\"mscoree,mshtml=\"; fi; if [ \"${ENABLE_PALSCHEMA:-0}\" = \"1\" ] && [ \"${ENABLE_UE4SS:-0}\" = \"1\" ]; then PSV=\"${PALSCHEMA_VERSION:-0.6.1}\"; if [ ! -f \"$W/ue4ss/Mods/PalSchema/dlls/main.dll\" ]; then echo \"[PalSchema] installing $PSV...\"; if curl -sSL --fail -o /tmp/ps.zip \"https://github.com/Okaetsu/PalSchema/releases/download/$PSV/PalSchema_$PSV.zip\" && python3 -c \"import zipfile; zipfile.ZipFile('/tmp/ps.zip').extractall('$W/ue4ss/Mods')\"; then echo \"[PalSchema] installed\"; else echo \"[PalSchema] install FAILED, starting without PalSchema\"; fi; rm -f /tmp/ps.zip; fi; mkdir -p \"$W/ue4ss/Mods/PalSchema/mods\"; fi; pkill -9 -f PalServer-Win64-Shipping >/dev/null 2>&1; pkill -9 wineserver >/dev/null 2>&1; REST_API_ENABLED=True REST_API_PORT=\"${QUERY_PORT}\" RCON_ENABLE=False ./PalworldServerConfigParser; (while read cmd; do set -- $cmd; case \"$1\" in [Ss]hutdown) curl -sf -m 10 -u \"admin:${ADMIN_PASSWORD}\" -H \"Content-Type: application/json\" -d \"{\\\"waittime\\\":${2:-5},\\\"message\\\":\\\"Server shutting down in ${2:-5}s\\\"}\" \"http://localhost:${QUERY_PORT}/v1/api/shutdown\" >/dev/null && echo \"[REST] shutdown ${2:-5}s sent\" || echo \"[REST] shutdown failed\";; [Ss]ave) curl -sf -m 10 -X POST -u \"admin:${ADMIN_PASSWORD}\" -H \"Content-Type: application/json\" -d \"{}\" \"http://localhost:${QUERY_PORT}/v1/api/save\" >/dev/null && echo \"[REST] save sent\" || echo \"[REST] save failed\";; *) echo \"[REST] unhandled command: ${cmd}\";; esac; done) < /dev/stdin & (echo \"[boot] Under headless Wine the engine writes nothing to stdout, so startup detection polls the REST API on port ${QUERY_PORT} instead.\"; until curl -sf -m 3 -u \"admin:${ADMIN_PASSWORD}\" \"http://localhost:${QUERY_PORT}/v1/api/info\" >/dev/null 2>&1; do sleep 5; done; echo \"Running Palworld dedicated server on port ${SERVER_PORT}\") & WINE_BIN=wine; command -v wine64 >/dev/null 2>&1 && WINE_BIN=wine64; echo \"[wine] bin=$WINE_BIN version=$($WINE_BIN --version 2>/dev/null) UE4SS=${ENABLE_UE4SS:-0} PalSchema=${ENABLE_PALSCHEMA:-0} overrides=$WINEDLLOVERRIDES\"; WINEESYNC=0 WINEFSYNC=0 $WINE_BIN /home/container/Pal/Binaries/Win64/PalServer-Win64-Shipping.exe -nullrhi $(if [ \"${PUBLIC_LOBBY:-True}\" != \"False\" ]; then echo \"-publiclobby\"; fi) -port={{SERVER_PORT}} -publicport={{SERVER_PORT}} -queryport={{QUERY_PORT}} -servername=\"{{SERVER_NAME}}\" -players={{MAX_PLAYERS}} $(if [ -n \"$SERVER_PASSWORD\" ]; then echo \"-serverpassword=\\\"${SERVER_PASSWORD}\\\"\"; fi) -adminpassword=\"{{ADMIN_PASSWORD}}\" $(WT=${WORKER_THREADS:-4}; if [ \"$WT\" != \"0\" ]; then echo \"-NumberOfWorkerThreadsServer=$WT\"; fi)",
+    "config": {
+        "files": "{}",
+        "startup": "{\n    \"done\": \"Running Palworld dedicated server on\"\n}",
+        "logs": "{}",
+        "stop": "shutdown 5"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Palworld dedicated server (Windows build, run under Wine) - install script\n#\n# Server files: /mnt/server\n# Install image: ghcr.io/parkervcp/installers:debian\n#\n# This installs the WINDOWS depot (WINDOWS_INSTALL=1), which is then executed by\n# wine from a ghcr.io/parkervcp/yolks:wine_* image. That image's entrypoint handles\n# AUTO_UPDATE by calling ./steamcmd/steamcmd.sh relative to /home/container, which\n# is why steamcmd is installed into /mnt/server/steamcmd here.\n#\n# Why Windows + Wine rather than the native Linux build: Pocketpair's own docs state\n# that server-side mods only work on the Windows edition of the dedicated server.\n# Why Wine rather than Proton: UE4SS is injected through a dwmapi.dll proxy, which\n# needs WINEDLLOVERRIDES=\"dwmapi=n,b\" - handled in the startup command.\n\nif [[ \"${STEAM_USER}\" == \"\" ]] || [[ \"${STEAM_PASS}\" == \"\" ]]; then\n    echo -e \"Steam user is not set.\\n\"\n    echo -e \"Using anonymous user.\\n\"\n    STEAM_USER=anonymous\n    STEAM_PASS=\"\"\n    STEAM_AUTH=\"\"\nelse\n    echo -e \"User set to ${STEAM_USER}\"\nfi\n\n## download and install steamcmd\ncd /tmp\nmkdir -p /mnt/server/steamcmd\ncurl -sSL -o steamcmd.tar.gz https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\ntar -xzvf steamcmd.tar.gz -C /mnt/server/steamcmd\nmkdir -p /mnt/server/steamapps # fixes a steamcmd disk write error when this folder is missing\ncd /mnt/server/steamcmd\n\n# steamcmd needs this even when running as root; ownership is fixed again at the end.\nchown -R root:root /mnt\nexport HOME=/mnt/server\n\n## Drop stale SteamCMD metadata before updating. On a large version jump the cached\n## appinfo can still reference an OLD manifest that Steam no longer serves, which\n## surfaces as 'Access Denied'. A clean cache forces fresh resolution and always\n## pulls the current build. Pal/Saved (your worlds) is never touched.\nrm -rf /mnt/server/Steam/appcache /mnt/server/Steam/depotcache /mnt/server/steamapps/appmanifest_${SRCDS_APPID}.acf /mnt/server/steamapps/downloading\n\n## install the game (Windows depot forced)\n./steamcmd.sh +force_install_dir /mnt/server +login ${STEAM_USER} ${STEAM_PASS} ${STEAM_AUTH} $( [[ \"${WINDOWS_INSTALL}\" == \"1\" ]] && printf %s '+@sSteamCmdForcePlatformType windows' ) +app_update ${SRCDS_APPID} $( [[ -z ${SRCDS_BETAID} ]] || printf %s \"-beta ${SRCDS_BETAID}\" ) $( [[ -z ${SRCDS_BETAPASS} ]] || printf %s \"-betapassword ${SRCDS_BETAPASS}\" ) ${INSTALL_FLAGS} validate +quit\n\n## 32 bit steamclient\nmkdir -p /mnt/server/.steam/sdk32\ncp -v linux32/steamclient.so ../.steam/sdk32/steamclient.so\n\n## 64 bit steamclient\nmkdir -p /mnt/server/.steam/sdk64\ncp -v linux64/steamclient.so ../.steam/sdk64/steamclient.so\n\n## Seed the config file. Note this is WindowsServer, not LinuxServer: the Windows\n## build reads Pal/Saved/Config/WindowsServer/PalWorldSettings.ini. Getting this\n## wrong is a common cause of \"my settings are ignored\".\necho \"Copying template config file into the config folder\"\n\nif [ -f \"/mnt/server/Pal/Saved/Config/WindowsServer/PalWorldSettings.ini\" ]; then\n    echo \"Config file already exists, backing it up and writing a fresh one\"\n    mv /mnt/server/Pal/Saved/Config/WindowsServer/PalWorldSettings.ini /mnt/server/Pal/Saved/Config/WindowsServer/PalWorldSettings_$(date +\"%Y%m%d%H%M%S\").ini\n    cp /mnt/server/DefaultPalWorldSettings.ini /mnt/server/Pal/Saved/Config/WindowsServer/PalWorldSettings.ini\nelse\n    echo \"Creating a new config file\"\n    mkdir -p /mnt/server/Pal/Saved/Config/WindowsServer\n    cp /mnt/server/DefaultPalWorldSettings.ini /mnt/server/Pal/Saved/Config/WindowsServer/PalWorldSettings.ini\nfi\n\ncd /mnt/server\necho \"Downloading the config parser helper\"\ncurl -sSL -o PalworldServerConfigParser https://github.com/pelican-eggs/Palworld-Config-Parser-Tool/releases/latest/download/PalworldServerConfigParser-linux-amd64\nchmod +x PalworldServerConfigParser\n\ncd /tmp\n# Remove any legacy winmm injector: loading UE4SS twice crashes the server.\nrm -f /mnt/server/Pal/Binaries/Win64/winmm.dll /mnt/server/Pal/Binaries/Win64/winmm.dll.off /mnt/server/Pal/Binaries/Win64/dwmapi.dll.off /mnt/server/Pal/Binaries/Win64/UE4SS.dll /mnt/server/Pal/Binaries/Win64/UE4SS-settings.ini\n\n## UE4SS: fetched from a direct URL (the experimental-palworld tag and its asset are\n## both stable) rather than the anonymous GitHub API, which gets rate-limited from\n## shared hosts and silently yields an install with no UE4SS. 3 attempts + zip check.\n## Under Wine the dwmapi.dll proxy is what injects UE4SS, so WINEDLLOVERRIDES=\"dwmapi=n,b\"\n## is also required at runtime - that part lives in the startup command.\nUE4SS_URL=\"https://github.com/Okaetsu/RE-UE4SS/releases/download/experimental-palworld/UE4SS-Palworld.zip\"\nUE4SS_OK=0\nfor i in 1 2 3; do\n    echo \"Downloading UE4SS (attempt $i/3)...\"\n    if curl -sSL --fail -o ue4ss.zip \"$UE4SS_URL\" && unzip -t ue4ss.zip >/dev/null 2>&1; then\n        UE4SS_OK=1\n        break\n    fi\n    sleep 5\ndone\nif [ \"$UE4SS_OK\" = \"1\" ]; then\n    unzip -o ue4ss.zip -d /mnt/server/Pal/Binaries/Win64\n    rm -f /mnt/server/Pal/Binaries/Win64/UE4SS_INSTALL_FAILED.txt\n    echo \"UE4SS installed.\"\nelse\n    echo \"#########################################################\"\n    echo \"# [WARN] UE4SS download failed!\"\n    echo \"# The server will still run, but the UE4SS mod loader is\"\n    echo \"# not installed. Reinstall the server to try again.\"\n    echo \"#########################################################\"\n    echo \"UE4SS download failed on $(date -u +%Y-%m-%dT%H:%M:%SZ). Reinstall the server to retry. Pak mods (Pal/Content/Paks/~mods) still work without UE4SS.\" > /mnt/server/Pal/Binaries/Win64/UE4SS_INSTALL_FAILED.txt\nfi\n\necho \"-----------------------------------------\"\necho \"Installation completed.\"\necho \"Runtime: a yolks:wine_* image (wine64) - NOT Proton.\"\necho \"Remember to allocate a SECOND port: the REST API listens on QUERY_PORT.\"\necho \"-----------------------------------------\"\n",
+            "container": "ghcr.io/parkervcp/installers:debian",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Admin Password",
+            "env_variable": "ADMIN_PASSWORD",
+            "default_value": "",
+            "description": "Server admin password. Also used as the HTTP Basic password (user 'admin') for the REST API, which this egg uses for graceful shutdown and for startup detection. Leaving it empty will break both.",
+            "rules": [
+                "required",
+                "alpha_dash",
+                "between:1,30"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Connection Platform",
+            "env_variable": "ALLOW_CONNECT_PLATFORM",
+            "default_value": "Steam",
+            "description": "Which platforms players may connect from.",
+            "rules": [
+                "required",
+                "string",
+                "in:Steam,Xbox"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Auto Update",
+            "env_variable": "AUTO_UPDATE",
+            "default_value": "1",
+            "description": "Update the server on boot. Handled by the wine image entrypoint, which calls ./steamcmd/steamcmd.sh.",
+            "rules": [
+                "boolean"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Max Players",
+            "env_variable": "MAX_PLAYERS",
+            "default_value": "32",
+            "description": "Maximum concurrent players.",
+            "rules": [
+                "required",
+                "numeric",
+                "between:1,32"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Public IP",
+            "env_variable": "PUBLIC_IP",
+            "default_value": "",
+            "description": "Public IP of the server. Only needed when the allocation is a private address.",
+            "rules": [
+                "nullable",
+                "string"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Server Name",
+            "env_variable": "SERVER_NAME",
+            "default_value": "Palworld Wine Server",
+            "description": "Server name shown in the server list.",
+            "rules": [
+                "required",
+                "string",
+                "max:64"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Server Description",
+            "env_variable": "SERVER_DESCRIPTION",
+            "default_value": "",
+            "description": "Server description.",
+            "rules": [
+                "nullable",
+                "string",
+                "max:128"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Server Password",
+            "env_variable": "SERVER_PASSWORD",
+            "default_value": "",
+            "description": "If set, players must supply this password to join.",
+            "rules": [
+                "nullable",
+                "alpha_dash",
+                "between:1,30"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Public Lobby",
+            "env_variable": "PUBLIC_LOBBY",
+            "default_value": "True",
+            "description": "List the server in Palworld's community server browser. Required for Xbox players to be able to join. Set to False for a private server reachable only by IP:port.",
+            "rules": [
+                "required",
+                "string",
+                "in:True,False"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Server Query Port (REST API)",
+            "env_variable": "QUERY_PORT",
+            "default_value": "",
+            "description": "SECOND allocation, required. Hosts the Palworld REST API (HTTP Basic admin:ADMIN_PASSWORD, /v1/api). This egg uses it for graceful shutdown AND as its startup-detection probe, so the server will never be marked as started if this port is wrong.",
+            "rules": [
+                "required",
+                "integer",
+                "between:1024,65535"
+            ],
+            "user_editable": false,
+            "user_viewable": true
+        },
+        {
+            "name": "UE4SS Mods",
+            "env_variable": "ENABLE_UE4SS",
+            "default_value": "0",
+            "description": "Enable the UE4SS mod loader (Lua / Blueprint mods) through the dwmapi.dll proxy plus WINEDLLOVERRIDES=dwmapi=n,b. This is the whole point of running Wine instead of Proton: DLL proxy injection works here. Note the upstream UE4SS issue #1091, where player characters may be reset on join. Pak mods (Pal/Content/Paks/~mods) work without UE4SS.",
+            "rules": [
+                "required",
+                "string",
+                "in:0,1"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "PalSchema (JSON mods)",
+            "env_variable": "ENABLE_PALSCHEMA",
+            "default_value": "0",
+            "description": "Download and install PalSchema into ue4ss/Mods/PalSchema on boot (fetched once, reused afterwards). PalSchema edits the game's data tables with plain .json files without conflicting with other mods, and is the PackageName reserved by Pocketpair's official mod SDK. Drop your mods in ue4ss/Mods/PalSchema/mods/<ModName>/raw/*.json. Requires UE4SS Mods to be enabled.",
+            "rules": [
+                "required",
+                "string",
+                "in:0,1"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "PalSchema Version",
+            "env_variable": "PALSCHEMA_VERSION",
+            "default_value": "0.6.1",
+            "description": "Release version pulled from Okaetsu/PalSchema. PalSchema is compiled against the exact experimental-palworld UE4SS build this egg installs, so do not bump it without checking compatibility.",
+            "rules": [
+                "nullable",
+                "string",
+                "max:16"
+            ],
+            "user_editable": false,
+            "user_viewable": true
+        },
+        {
+            "name": "Server Worker Threads",
+            "env_variable": "WORKER_THREADS",
+            "default_value": "4",
+            "description": "Unreal server worker thread count (-NumberOfWorkerThreadsServer). Keeps the server from sizing its pool against every core of the host, which matters on shared machines. Empty means 4; 0 disables the flag entirely.",
+            "rules": [
+                "nullable",
+                "integer",
+                "between:0,16"
+            ],
+            "user_editable": true,
+            "user_viewable": true
+        },
+        {
+            "name": "Enable RCON (deprecated)",
+            "env_variable": "RCON_ENABLE",
+            "default_value": "False",
+            "description": "RCON was deprecated by Pocketpair in Palworld 1.0 in favour of the REST API. The startup command forces this to False; do not re-enable it.",
+            "rules": [
+                "required",
+                "string",
+                "in:True,False"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        },
+        {
+            "name": "RCON Port (legacy)",
+            "env_variable": "RCON_PORT",
+            "default_value": "25575",
+            "description": "Legacy, unused. The REST API listens on QUERY_PORT instead.",
+            "rules": [
+                "required",
+                "numeric"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        },
+        {
+            "name": "App ID",
+            "env_variable": "SRCDS_APPID",
+            "default_value": "2394010",
+            "description": "Palworld dedicated server Steam app id. Do not edit.",
+            "rules": [
+                "required",
+                "string",
+                "in:2394010"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        },
+        {
+            "name": "Windows Install",
+            "env_variable": "WINDOWS_INSTALL",
+            "default_value": "1",
+            "description": "Forces steamcmd to pull the Windows depot. This is the only build that supports server-side mods, so it must stay at 1.",
+            "rules": [
+                "required",
+                "in:1"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        },
+        {
+            "name": "WINEARCH",
+            "env_variable": "WINEARCH",
+            "default_value": "win64",
+            "description": "64-bit Wine prefix. The Palworld dedicated server binary is Win64 only.",
+            "rules": [
+                "required",
+                "string",
+                "in:win64"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        },
+        {
+            "name": "WINEDEBUG",
+            "env_variable": "WINEDEBUG",
+            "default_value": "-all",
+            "description": "Wine log verbosity. Set to +loaddll when debugging a UE4SS injection problem.",
+            "rules": [
+                "required",
+                "string",
+                "max:32"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        },
+        {
+            "name": "WINETRICKS_RUN",
+            "env_variable": "WINETRICKS_RUN",
+            "default_value": "vcrun2022",
+            "description": "Components the wine image entrypoint installs into the prefix on first boot. vcrun2022 provides the MSVC runtimes UE4SS needs in order to load.",
+            "rules": [
+                "nullable",
+                "string",
+                "max:64"
+            ],
+            "user_editable": false,
+            "user_viewable": false
+        }
+    ]
+}
