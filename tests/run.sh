@@ -1,13 +1,12 @@
 #!/bin/bash
 # Runs the real startup command in a sandbox, with SteamCMD, Wine and the network stubbed.
-# Needs bash, python3 and GNU sed (on macOS: brew install gnu-sed).
+# Needs bash and python3.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 ./build.py --check || exit 1
 BOX=$(mktemp -d); trap 'rm -rf "$BOX"' EXIT
 C=$BOX/c; W=$C/Pal/Binaries/Win64; B=$BOX/bin; PS=$W/ue4ss/Mods/PalSchema
 mkdir -p "$W" "$B" "$C/steamcmd" "$C/steamapps" "$BOX/tmp"
-SED=$(command -v gsed || command -v sed); ln -s "$SED" "$B/sed"
 stub() { printf '#!/bin/bash\n%s\n' "$2" > "$1"; chmod +x "$1"; }
 stub "$B/pkill" 'exit 0'
 stub "$B/sleep" 'exit 0'
@@ -27,7 +26,7 @@ with zipfile.ZipFile(out, "w") as z:
         for n in ("PalSchema/dlls/main.dll", "PalSchema/enabled.txt"): z.writestr(n, url)
 PY'
 python3 -c "import json; print(json.load(open('egg-palworld-wine.json'))['startup'])" > "$BOX/startup"
-"$SED" -i "s|/tmp/|$BOX/tmp/|g; s|/home/container|$C|g; s|{{|\${|g; s|}}|}|g" "$BOX/startup"
+sed "s|/tmp/|$BOX/tmp/|g; s|/home/container|$C|g; s|{{|\${|g; s|}}|}|g" "$BOX/startup" > "$BOX/s" && mv "$BOX/s" "$BOX/startup"
 boot() { # boot VAR=value...
   OUT=$(cd "$C" && env PATH="$B:$PATH" SRCDS_APPID=2394010 WINDOWS_INSTALL=1 AUTO_UPDATE=1 ADMIN_PASSWORD=pw \
     SERVER_NAME='My server' SERVER_PORT=1000 QUERY_PORT=1001 MAX_PLAYERS=8 "$@" \
@@ -48,6 +47,13 @@ ok "server name with a space" grep -q 'ServerName="My server"' "$INI"
 boot
 ok "healthy manifest: SteamCMD not run again" no has STEAMCMD
 ok "settings not duplicated" test "$(grep -o RESTAPIPort= "$INI" | wc -l)" -eq 1
+boot SERVER_PASSWORD=secret SERVER_NAME='a/b & \1 "x",AdminPassword="pwned'
+ok "server password written without the parser" grep -q '[(,]ServerPassword="secret"' "$INI"
+ok "special characters stay inside the name" grep -qF 'ServerName="a/b & \1 x,AdminPassword=pwned"' "$INI"
+ok "admin password untouched" grep -q '[(,]AdminPassword="pw"' "$INI"
+printf '[/Script/Pal.PalGameWorldSettings]\r\nOptionSettings=(ExpRate=2.5,ServerName="old, name",ServerPassword="old",CrossplayPlatforms=(Steam,Xbox))\r\n' > "$INI"
+boot
+ok "other settings kept" grep -q 'ExpRate=2.5,ServerName="My server",ServerPassword="",CrossplayPlatforms=(Steam,Xbox))' "$INI"
 boot ENABLE_UE4SS=1 ENABLE_PALSCHEMA=1
 ok "pair installed" is "$W/ue4ss/.installed-version" palworld-4.0.0
 ok "PalSchema marker" is "$PS/.installed-version" 0.6.73

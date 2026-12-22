@@ -85,17 +85,16 @@ fi;
 INI=Pal/Saved/Config/WindowsServer/PalWorldSettings.ini;
 mkdir -p "${INI%/*}";
 [ -f "$INI" ] || cp DefaultPalWorldSettings.ini "$INI" 2>/dev/null;
-sed -i "s|\[/Script/Pal.PalGameSetting\]|[/Script/Pal.PalGameWorldSettings]|" "$INI";
-grep -q "OptionSettings=(" "$INI" 2>/dev/null || printf "[/Script/Pal.PalGameWorldSettings]\nOptionSettings=(RESTAPIEnabled=True)\n" > "$INI";
-set_opt() { K="$1"; V="$2"; if grep -q "[(,]${K}=" "$INI"; then sed -i -E "s/([(,])${K}=(\"[^\"]*\"|[^,)]*)/\1${K}=${V}/" "$INI"; else sed -i "s/OptionSettings=(/OptionSettings=(${K}=${V},/" "$INI"; fi; };
-set_opt RCONEnabled False;
-set_opt RCONPort {{QUERY_PORT}};
-set_opt RESTAPIEnabled True;
-set_opt RESTAPIPort {{QUERY_PORT}};
-set_opt AdminPassword "\"{{ADMIN_PASSWORD}}\"";
-set_opt ServerName "\"{{SERVER_NAME}}\"";
-set_opt ServerPlayerMaxNum {{MAX_PLAYERS}};
-set_opt PublicPort {{SERVER_PORT}};
+# Values are read from the environment and never become code; quotes and control characters are dropped.
+python3 -I -c 'import functools,os,re,sys;
+p=sys.argv[1]; H="[/Script/Pal.PalGameWorldSettings]"; O="OptionSettings=(";
+s=open(p,encoding="utf-8",errors="surrogateescape",newline="").read() if os.path.exists(p) else "";
+s=s.replace("[/Script/Pal.PalGameSetting]",H);
+s=s if O in s else H+chr(10)+O+"RESTAPIEnabled=True)"+chr(10);
+raw=lambda n: re.sub(r"[\x00-\x1f\x22]","",os.environ.get(n,"")); quo=lambda n: chr(34)+raw(n)+chr(34);
+put=lambda s,k,v: re.sub("([(,])"+k+r"=(\x22[^\x22]*\x22|[^,)]*)",lambda m: m[1]+k+"="+v,s,count=1) if re.search("[(,]"+k+"=",s) else s.replace(O,O+k+"="+v+",",1);
+s=functools.reduce(lambda s,kv: put(s,kv[0],kv[1]),[("RCONEnabled","False"),("RCONPort",raw("QUERY_PORT")),("RESTAPIEnabled","True"),("RESTAPIPort",raw("QUERY_PORT")),("AdminPassword",quo("ADMIN_PASSWORD")),("ServerPassword",quo("SERVER_PASSWORD")),("ServerName",quo("SERVER_NAME")),("ServerPlayerMaxNum",raw("MAX_PLAYERS")),("PublicPort",raw("SERVER_PORT"))],s);
+open(p,"w",encoding="utf-8",errors="surrogateescape",newline="").write(s)' "$INI" || echo "[config] WARNING: could not write the settings.";
 
 # --- Startup detection: the engine is silent under headless Wine, so poll the REST API.
 (echo "[boot] Waiting for the REST API on port ${QUERY_PORT} (the engine prints nothing under headless Wine).";
