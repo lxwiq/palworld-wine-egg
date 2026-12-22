@@ -76,7 +76,7 @@ else
 fi
 
 # Remove any legacy winmm injector: loading UE4SS twice crashes the server.
-rm -f /mnt/server/Pal/Binaries/Win64/winmm.dll /mnt/server/Pal/Binaries/Win64/winmm.dll.off /mnt/server/Pal/Binaries/Win64/dwmapi.dll.off /mnt/server/Pal/Binaries/Win64/UE4SS.dll /mnt/server/Pal/Binaries/Win64/UE4SS-settings.ini
+rm -f /mnt/server/Pal/Binaries/Win64/winmm.dll /mnt/server/Pal/Binaries/Win64/winmm.dll.off /mnt/server/Pal/Binaries/Win64/UE4SS.dll /mnt/server/Pal/Binaries/Win64/UE4SS-settings.ini
 
 ## UE4SS and PalSchema are NOT installed here: the startup command downloads them, as a
 ## matched pair, whenever the installed version differs from UE4SS_VERSION /
