@@ -27,7 +27,7 @@ with zipfile.ZipFile(out, "w") as z:
         for n in ("PalSchema/dlls/main.dll", "PalSchema/enabled.txt"): z.writestr(n, url)
 PY'
 python3 -c "import json; print(json.load(open('egg-palworld-wine.json'))['startup'])" > "$BOX/startup"
-"$SED" -i "s|/home/container|$C|g; s|/tmp/|$BOX/tmp/|g; s|{{|\${|g; s|}}|}|g" "$BOX/startup"
+"$SED" -i "s|/tmp/|$BOX/tmp/|g; s|/home/container|$C|g; s|{{|\${|g; s|}}|}|g" "$BOX/startup"
 boot() { # boot VAR=value...
   OUT=$(cd "$C" && env PATH="$B:$PATH" SRCDS_APPID=2394010 WINDOWS_INSTALL=1 AUTO_UPDATE=1 ADMIN_PASSWORD=pw \
     SERVER_NAME='My server' SERVER_PORT=1000 QUERY_PORT=1001 MAX_PLAYERS=8 "$@" \
@@ -69,4 +69,5 @@ boot ENABLE_UE4SS=1 ENABLE_PALSCHEMA=1 UE4SS_VERSION=new PALSCHEMA_VERSION=9
 ok "PalSchema on again" test -e "$PS/enabled.txt"
 boot
 ok "UE4SS off: proxy moved away" test -e "$W/dwmapi.dll.off"
+[ "$FAIL" = 0 ] || printf '%s\n' "--- last output" "$OUT"
 exit $FAIL
